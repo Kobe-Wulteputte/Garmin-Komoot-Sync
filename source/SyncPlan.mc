@@ -10,10 +10,13 @@ module SyncPlan {
     // duplicates: extra own courses for a tour that already has one; always removed.
     // keepOnlyLatest: own courses whose tour is not among the latest go to toRemove right away;
     // otherwise they go to toCheck and are removed only if Komoot no longer has the tour.
+    // The whole plan runs inside one web request callback, which Connect IQ kills ("Watchdog Tripped Error - Code Executed
+    // Too Long") when it does too much work. So every name is parsed once here instead of once per tour.
     function plan(latest, deviceNames, appCourses, installedChanges, keepOnlyLatest) {
-        var lowerNames = [];
-        for (var i = 0; i < deviceNames.size(); i++) {
-            lowerNames.add(deviceNames[i].toLower());
+        var names = indexNames(deviceNames);
+        var lowerTourNames = [];
+        for (var i = 0; i < latest.size(); i++) {
+            lowerTourNames.add(latest[i]["name"].toLower());
         }
 
         // Own courses with a known tour id; a shortened name is matched against the latest tours.
@@ -23,7 +26,7 @@ module SyncPlan {
         for (var i = 0; i < appCourses.size(); i++) {
             var tourId = appCourses[i][2];
             if (tourId == null) {
-                tourId = matchShortened(appCourses[i][1], latest);
+                tourId = matchShortened(shortParts(appCourses[i][1].toLower()), latest, lowerTourNames);
             }
             if (tourId == null) {
                 continue;
@@ -48,7 +51,7 @@ module SyncPlan {
             var changed = tour["changed"];
             if (own != null && changed != null && !changed.equals(installedChanges[tour["id"]])) {
                 toUpdate.add([tour, own]);
-            } else if (own != null || isOnDevice(tour, lowerNames)) {
+            } else if (own != null || isNamedOnDevice(tour["id"], lowerTourNames[i], names)) {
                 onDevice++;
             } else {
                 toAdd.add(tour);
@@ -72,13 +75,40 @@ module SyncPlan {
         return responseCode == 404;
     }
 
+    // Device course names parsed once: :exact => lower-case names, :ids => numbers after the last space, :shortened => [digits,
+    // name start] of names that may be shortened.
+    function indexNames(deviceNames) {
+        var exact = {};
+        var ids = {};
+        var shortened = [];
+        for (var i = 0; i < deviceNames.size(); i++) {
+            var lower = deviceNames[i].toLower();
+            exact[lower] = true;
+            var number = trailingNumber(lower);
+            if (number != null) {
+                ids[number] = true;
+            }
+            var parts = shortParts(lower);
+            if (parts != null) {
+                shortened.add(parts);
+            }
+        }
+        return { :exact => exact, :ids => ids, :shortened => shortened };
+    }
+
     // Komoot names its courses "<tour name> <tour id>"; long names are shortened ("<start>... <end of the id>").
-    // Garmin Connect uses the bare tour name.
-    function isOnDevice(tour, lowerNames) {
-        var name = tour["name"].toLower();
-        var idSuffix = " " + tour["id"];
-        for (var i = 0; i < lowerNames.size(); i++) {
-            if (lowerNames[i].equals(name) || endsWith(lowerNames[i], idSuffix) || matchesShortened(lowerNames[i], tour)) {
+    // Garmin Connect uses the bare tour name. names comes from indexNames.
+    function isOnDevice(tour, names) {
+        return isNamedOnDevice(tour["id"], tour["name"].toLower(), names);
+    }
+
+    function isNamedOnDevice(id, lowerName, names) {
+        if (names[:exact].hasKey(lowerName) || names[:ids].hasKey(id)) {
+            return true;
+        }
+        var shortened = names[:shortened];
+        for (var i = 0; i < shortened.size(); i++) {
+            if (matchesParts(shortened[i], id, lowerName)) {
                 return true;
             }
         }
@@ -88,19 +118,28 @@ module SyncPlan {
     // The Komoot tour id at the end of a course name, or null. Komoot ids have 9+ digits; a shorter number is a cut-off id or
     // part of the name, and reading it as an id could remove the wrong course.
     function tourIdOf(courseName) {
-        var start = digitsStart(courseName);
-        var chars = courseName.toCharArray();
-        if (chars.size() - start < 9 || start == 0 || chars[start - 1] != ' ') {
+        var number = trailingNumber(courseName);
+        return number != null && number.length() >= 9 ? number : null;
+    }
+
+    // The digits at the end of a name when a space comes before them, or null.
+    function trailingNumber(name) {
+        var start = digitsStart(name);
+        if (start == 0 || start == name.length() || !name.substring(start - 1, start).equals(" ")) {
             return null;
         }
-        return courseName.substring(start, chars.size());
+        return name.substring(start, name.length());
     }
 
     // The id of the one latest tour a shortened course name belongs to, or null when none or several match.
-    function matchShortened(courseName, latest) {
+    // parts comes from shortParts; lowerTourNames holds the latest tour names in lower case.
+    function matchShortened(parts, latest, lowerTourNames) {
+        if (parts == null) {
+            return null;
+        }
         var found = null;
         for (var i = 0; i < latest.size(); i++) {
-            if (matchesShortened(courseName, latest[i])) {
+            if (matchesParts(parts, latest[i]["id"], lowerTourNames[i])) {
                 if (found != null) {
                     return null;
                 }
@@ -113,13 +152,22 @@ module SyncPlan {
     // "Long walk proposal dagst... 2665" matches a tour whose name starts with "Long walk proposal dagst" and whose id ends
     // with 2665 (Komoot cuts the middle of "<name> <id>").
     function matchesShortened(courseName, tour) {
-        var start = digitsStart(courseName);
-        if (courseName.length() - start < 3 || start == 0) {
-            return false;
+        var parts = shortParts(courseName.toLower());
+        return parts != null && matchesParts(parts, tour["id"], tour["name"].toLower());
+    }
+
+    // [digits at the end, name start without the ellipsis] of a lower-case name, or null when either is under 3 characters.
+    function shortParts(lowerName) {
+        var start = digitsStart(lowerName);
+        if (lowerName.length() - start < 3 || start == 0) {
+            return null;
         }
-        var digits = courseName.substring(start, courseName.length());
-        var prefix = withoutEllipsis(courseName.substring(0, start)).toLower();
-        return prefix.length() >= 3 && endsWith(tour["id"], digits) && tour["name"].toLower().find(prefix) == 0;
+        var prefix = withoutEllipsis(lowerName.substring(0, start));
+        return prefix.length() >= 3 ? [lowerName.substring(start, lowerName.length()), prefix] : null;
+    }
+
+    function matchesParts(parts, id, lowerName) {
+        return endsWith(id, parts[0]) && lowerName.find(parts[1]) == 0;
     }
 
     function digitsStart(text) {
