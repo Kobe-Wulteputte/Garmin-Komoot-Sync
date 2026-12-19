@@ -23,6 +23,7 @@ class Sync {
     private var _queueSize = 0;
     private var _before = {};
     private var _toCheck = [];
+    private var _unclear = [];
     private var _onDevice = 0;
     private var _added = 0;
     private var _updated = 0;
@@ -186,6 +187,7 @@ class Sync {
         for (var i = 0; i < toRemove.size(); i++) {
             removeOwn(toRemove[i], "Not in your latest " + _count);
         }
+        _unclear = plan[:unclear];
         _view.refresh();
         _toCheck = plan[:toCheck];
         checkNext();
@@ -202,6 +204,13 @@ class Sync {
 
     private function installNext() {
         if (_queue.size() == 0) {
+            // Only now is every tour an unclear copy could belong to on the device; a stopped or failed run keeps them.
+            if (_failed == 0) {
+                for (var i = 0; i < _unclear.size(); i++) {
+                    removeOwn(_unclear[i], "Unclear copy");
+                }
+                _view.refresh();
+            }
             var seconds = (System.getTimer() - _startedAt) / 1000;
             _view.setStatus((_failed > 0 ? "Done, " + _failed + " failed" : "Up to date") + " in " + seconds + " s");
             _view.setSummary(_added + " added · " + _updated + " updated · " + _removed + " removed · " + _onDevice + " kept");

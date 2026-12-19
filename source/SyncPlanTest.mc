@@ -54,23 +54,42 @@ function recognisesOwnCoursesWithCutOffNames(logger as Logger) as Boolean {
 }
 
 (:test)
-function matchesShortenedNamesAndRemovesDuplicates(logger as Logger) as Boolean {
-    // fenix: Komoot cuts the middle of "<name> <id>", so only the end of the id survives.
+function matchesShortenedNamesByTheStartOfTheId(logger as Logger) as Boolean {
+    // fenix: Komoot cuts the middle of "<name> <id>", then the fenix cuts the end, so only the start of the id survives.
     var latest = [{ "id" => "3100002665", "name" => "Long walk proposal dagstapper Example - 18.6 km", "changed" => "2026-10-01" }];
-    var name = "Long walk proposal dagst... 2665";
-    var appCourses = [["first", name, null], ["second", name, null], ["third", name, null]];
-    var result = SyncPlan.plan(latest, [name, name, name], appCourses, { "3100002665" => "2026-10-01" }, false);
-    Test.assertEqual(0, result[:toAdd].size());
-    Test.assertEqual(1, result[:onDevice]);
-    Test.assertEqual(2, result[:duplicates].size());
-    Test.assertEqual("second", result[:duplicates][0][0]);
-    Test.assertEqual(0, result[:toCheck].size());
-    // A shortened copy from another source also counts as on the device.
+    var name = "Long walk proposal dagst... 3100002";
+    Test.assert(SyncPlan.matchesShortened(name, latest[0]));
+    // A shortened copy from another source counts as on the device.
     var other = SyncPlan.plan(latest, [name], [], {}, false);
     Test.assertEqual(0, other[:toAdd].size());
-    // Not a match: wrong id ending, or too short a name start.
+    Test.assertEqual(1, other[:onDevice]);
+    // Not a match: wrong id start, or too short a name start.
     Test.assert(!SyncPlan.matchesShortened("Long walk proposal dagst... 9999", latest[0]));
-    Test.assert(!SyncPlan.matchesShortened("Lo... 2665", latest[0]));
+    Test.assert(!SyncPlan.matchesShortened("Lo... 3100002", latest[0]));
+    return true;
+}
+
+(:test)
+function reinstallsToursWhoseShortenedCopiesAreUnclear(logger as Logger) as Boolean {
+    // Two tours planned in a row: same name start, same id start, so the fenix gives both courses the same name.
+    var latest = [
+        { "id" => "3100002719", "name" => "Long walk proposal dagstapper 1", "changed" => "2026-10-01" },
+        { "id" => "3100002190", "name" => "Long walk proposal dagstapper 2", "changed" => "2026-10-01" }
+    ];
+    var name = "Long walk proposal dagst... 3100002";
+    var appCourses = [["old1", name, null], ["old2", name, null], ["recorded", name, "3100002719"]];
+    var installed = { "3100002719" => "2026-10-01" };
+    var result = SyncPlan.plan(latest, [name, name, name], appCourses, installed, true);
+    Test.assertEqual(2, result[:unclear].size());
+    Test.assertEqual("old1", result[:unclear][0][0]);
+    Test.assertEqual(1, result[:toAdd].size());
+    Test.assertEqual("3100002190", result[:toAdd][0]["id"]);
+    Test.assertEqual(1, result[:onDevice]);
+    Test.assertEqual(0, result[:duplicates].size());
+    // Without keepOnlyLatest an unclear copy could belong to an older tour, so it stays; an ambiguous name proves no tour.
+    var kept = SyncPlan.plan(latest, [name, name, name], appCourses, installed, false);
+    Test.assertEqual(0, kept[:unclear].size());
+    Test.assertEqual(1, kept[:toAdd].size());
     return true;
 }
 
