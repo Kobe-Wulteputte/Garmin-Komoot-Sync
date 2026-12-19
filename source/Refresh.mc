@@ -47,7 +47,7 @@ class Refresh {
                 names.add(course.getName().toLower());
                 course = it.next();
             }
-            _otherCopy = SyncPlan.isOnDevice(_tour, names);
+            _otherCopy = SyncPlan.isOnDevice(_tour, SyncPlan.indexNames(names));
         }
         _view.setStatus("Downloading");
         _card[:state] = "Downloading";
